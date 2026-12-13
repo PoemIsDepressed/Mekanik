@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="VIN Scan">
+<title>VIN Scan</title>
+<style>
+:root{color-scheme:light;--bg:#e8ebed;--card:#fff;--ink:#17222b;--mute:#566570;--accent:#f2b705}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#141b21;--card:#1f2932;--ink:#eef2f4;--mute:#a5b3bd}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,system-ui,sans-serif;padding:calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 24px);max-width:600px;margin:auto}
+h1{font-size:28px;margin:0 0 12px;border-bottom:6px solid var(--accent);padding-bottom:6px}
+button,input{font:inherit;border-radius:8px;min-height:48px;width:100%;margin-top:8px}
+button{border:0;background:var(--accent);color:#17222b;font-weight:700}
+input{border:2px solid var(--mute);background:var(--card);color:var(--ink);padding:0 12px;text-transform:uppercase;letter-spacing:2px}
+#cam{position:relative;display:none;margin-top:8px}
+video{display:block;width:100%;border-radius:8px}
+#box{position:absolute;left:5%;width:90%;top:40%;height:20%;border:3px solid var(--accent);border-radius:6px;box-shadow:0 0 0 999px rgba(0,0,0,.35)}
+#cam{overflow:hidden;border-radius:8px}
+#status{color:var(--mute);min-height:1.5em}
+section{background:var(--card);border-radius:8px;padding:4px 14px;margin-top:12px}
+dl{display:grid;grid-template-columns:40% 1fr;gap:6px 10px}
+dt{color:var(--mute)}dd{margin:0;overflow-wrap:anywhere}
+a{color:inherit}
+</style>
+</head>
+<body>
+<h1>VIN Scan</h1>
+<button id="scan">Scan with camera</button>
+<div id="cam"><video id="video" playsinline muted autoplay></video><div id="box"></div></div>
+<input id="vin" maxlength="17" placeholder="17-character VIN" autocapitalize="characters" autocorrect="off" spellcheck="false" aria-label="VIN">
+<button id="go">Look up</button>
+<p id="status" role="status">Aim at the VIN barcode or the printed VIN.</p>
+<div id="out"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const say = t => $('status').textContent = t;
+let reader, worker, timer, session = 0, last = '';
+
+function checkDigitOk(v){
+  const map = {A:1,B:2,C:3,D:4,E:5,F:6,G:7,H:8,J:1,K:2,L:3,M:4,N:5,P:7,R:9,S:2,T:3,U:4,V:5,W:6,X:7,Y:8,Z:9};
+  const w = [8,7,6,5,4,3,2,10,0,9,8,7,6,5,4,3,2];
+  let sum = 0;
+  for (let i=0;i<17;i++) sum += (/\d/.test(v[i]) ? +v[i] : map[v[i]]) * w[i];
+  const r = sum % 11;
+  return v[8] === (r === 10 ? 'X' : String(r));
+}
+const valid = v => /^[A-HJ-NPR-Z0-9]{17}$/.test(v);
+
+function stop(){
+  session++;
+  clearTimeout(timer);
+  if (reader) reader.reset();
+  $('cam').style.display = 'none';
+  $('scan').textContent = 'Scan with camera';
+}
+function found(v){
+  stop();
+  if (navigator.vibrate) navigator.vibrate(100);
+  $('vin').value = v;
+  lookup();
+}
+
+async function start(){
+  if (!navigator.mediaDevices) return say('The camera only works when this page is opened from an https web address.');
+  if (!window.ZXing) return say('The scanner did not load. Check your connection and reload.');
+  const mine = ++session; last = '';
+  $('cam').style.display = 'block';
+  $('scan').textContent = 'Stop camera';
+  say('Fit the VIN inside the yellow box. Hold steady.');
+  const hints = new Map();
+  const F = ZXing.BarcodeFormat;
+  hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [F.CODE_39,F.CODE_128,F.DATA_MATRIX,F.QR_CODE,F.PDF_417]);
+  hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+  reader = new ZXing.BrowserMultiFormatReader(hints, 200);
+  try {
+    await reader.decodeFromConstraints(
+      {video:{facingMode:'environment', width:{ideal:1920}, height:{ideal:1080}}},
+      $('video'),
+      result => {
+        if (!result || mine !== session) return;
+        let v = result.getText().toUpperCase().replace(/[^A-Z0-9]/g,'');
+        if (v.length === 18 && v[0] === 'I') v = v.slice(1);
+        if (valid(v)) found(v);
+      });
+  } catch (e) {
+    stop();
+    return say('Camera blocked or unavailable. Allow camera access in Settings, then try again.');
+  }
+  if (mine !== session) return;
+  try {
+    if (!worker) {
+      const w = await Tesseract.createWorker('eng');
+      await w.setParameters({tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', tessedit_pageseg_mode:'7'});
+      worker = w;
+    }
+    readText(mine);
+  } catch (e) {
+    say('Text reading did not load. Barcode scanning still works.');
+  }
+}
+
+async function readText(mine){
+  if (mine !== session) return;
+  const v = $('video');
+  if (v.videoWidth) {
+    const c = document.createElement('canvas');
+    c.width = 1400;
+    c.height = Math.round(1400 * (v.videoHeight*.2) / (v.videoWidth*.9));
+    c.getContext('2d').drawImage(v, v.videoWidth*.05, v.videoHeight*.4, v.videoWidth*.9, v.videoHeight*.2, 0, 0, c.width, c.height);
+    try {
+      const {data} = await worker.recognize(c);
+      if (mine !== session) return;
+      const t = data.text.toUpperCase().replace(/[^A-Z0-9]/g,'').replace(/[OQ]/g,'0').replace(/I/g,'1');
+      for (let i=0; i+17 <= t.length; i++) {
+        const s = t.slice(i, i+17);
+        if (checkDigitOk(s)) {
+          if (s === last) return found(s);
+          last = s;
+          break;
+        }
+      }
+    } catch (e) {}
+  }
+  timer = setTimeout(() => readText(mine), 400);
+}
+
+function add(parent, tag, text){
+  const el = document.createElement(tag);
+  el.textContent = text;
+  parent.appendChild(el);
+  return el;
+}
+
+async function getJSON(url){
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+
+let request = 0;
+async function lookup(){
+  const vin = $('vin').value.trim().toUpperCase();
+  if (!valid(vin)) return say('A VIN is 17 characters and never uses I, O or Q.');
+  const mine = ++request;
+  const out = $('out'); out.textContent = '';
+  say('Looking up ' + vin + '…');
+  let d;
+  try {
+    d = (await getJSON('https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/' + vin + '?format=json')).Results[0];
+  } catch (e) {
+    return say('Could not reach NHTSA. Check your signal and tap Look up again.');
+  }
+  if (mine !== request) return;
+  say(checkDigitOk(vin) ? 'Compare this VIN with the one on the vehicle.' : 'Check digit does not match. Compare this VIN with the vehicle.');
+
+  const specs = add(out, 'section', '');
+  add(specs, 'h2', [d.ModelYear, d.Make, d.Model, d.Trim].filter(Boolean).join(' ') || 'Vehicle not identified');
+  if (d.ErrorCode && d.ErrorCode !== '0') add(specs, 'p', 'NHTSA note: ' + d.ErrorText);
+  const dl = add(specs, 'dl', '');
+  for (const [key, val] of Object.entries(d)) {
+    if (!val || val === 'Not Applicable' || /^(Error|AdditionalErrorText|SuggestedVIN|PossibleValues|VehicleDescriptor)|ID$|^VIN$/.test(key)) continue;
+    add(dl, 'dt', key.replace(/([a-z])([A-Z])/g, '$1 $2'));
+    add(dl, 'dd', val);
+  }
+
+  const rec = add(out, 'section', '');
+  add(rec, 'h2', 'Recalls for this model year');
+  const link = add(add(rec, 'p', ''), 'a', 'Check open recalls for this exact VIN at nhtsa.gov');
+  link.href = 'https://www.nhtsa.gov/recalls?vin=' + vin;
+  link.target = '_blank';
+  if (!d.Make || !d.Model || !d.ModelYear) return add(rec, 'p', 'Not enough vehicle data to search recalls.');
+  try {
+    const q = new URLSearchParams({make:d.Make, model:d.Model, modelYear:d.ModelYear});
+    const list = (await getJSON('https://api.nhtsa.gov/recalls/recallsByVehicle?' + q)).results || [];
+    if (!list.length) add(rec, 'p', 'No recalls returned for this make, model and year.');
+    for (const r of list) {
+      const det = add(rec, 'details', '');
+      add(det, 'summary', r.Component + ' (' + r.NHTSACampaignNumber + ')');
+      add(det, 'p', r.Summary);
+      add(det, 'p', 'Remedy: ' + r.Remedy);
+    }
+  } catch (e) {
+    add(rec, 'p', 'The recall list did not load. Use the link above.');
+  }
+}
+
+$('scan').onclick = () => $('cam').style.display === 'block' ? stop() : start();
+$('go').onclick = () => { stop(); lookup(); };
+document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
+</script>
+</body>
+</html>
