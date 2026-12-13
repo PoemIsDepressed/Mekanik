@@ -171,7 +171,8 @@ async function lookup(){
 
   const rec = add(out, 'section', '');
   add(rec, 'h2', 'Recalls for this model year');
-  const link = add(add(rec, 'p', ''), 'a', 'Check open recalls for this exact VIN at nhtsa.gov');
+  const foot = add(out, 'p', '');
+  const link = add(foot, 'a', 'Check whether these are still open for this VIN (nhtsa.gov)');
   link.href = 'https://www.nhtsa.gov/recalls?vin=' + vin;
   link.target = '_blank';
   if (!d.Make || !d.Model || !d.ModelYear) return add(rec, 'p', 'Not enough vehicle data to search recalls.');
@@ -180,8 +181,8 @@ async function lookup(){
     const list = (await getJSON('https://api.nhtsa.gov/recalls/recallsByVehicle?' + q)).results || [];
     if (!list.length) add(rec, 'p', 'No recalls returned for this make, model and year.');
     for (const r of list) {
-      const det = add(rec, 'details', '');
-      add(det, 'summary', r.Component + ' (' + r.NHTSACampaignNumber + ')');
+      const det = add(rec, 'article', '');
+      add(det, 'h3', r.Component + ' (' + r.NHTSACampaignNumber + ')');
       add(det, 'p', r.Summary);
       add(det, 'p', 'Remedy: ' + r.Remedy);
     }
