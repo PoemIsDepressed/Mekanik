@@ -14,6 +14,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system
 h1{font-size:28px;margin:0 0 12px;border-bottom:6px solid var(--accent);padding-bottom:6px}
 button,input{font:inherit;border-radius:8px;min-height:48px;width:100%;margin-top:8px}
 button{border:0;background:var(--accent);color:#17222b;font-weight:700}
+input[type=file]{text-transform:none;letter-spacing:0;padding:10px}
 input{border:2px solid var(--mute);background:var(--card);color:var(--ink);padding:0 12px;text-transform:uppercase;letter-spacing:2px}
 #cam{position:relative;display:none;margin-top:8px}
 video{display:block;width:100%;border-radius:8px}
@@ -41,6 +42,13 @@ article p{white-space:pre-wrap}
 <div id="work"></div>
 <div id="out"></div>
 <div id="hist"></div>
+<section>
+<h2>Backup</h2>
+<p>The backup file holds VINs, plates and reports. Keep it somewhere private.</p>
+<button id="backup">Back up my records</button>
+<label>Restore from a backup file<input id="restore" type="file" accept=".txt,.json"></label>
+<p id="backupNote" role="alert"></p>
+</section>
 
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
@@ -275,6 +283,88 @@ function plateField(box, vin, changing){
   if (plate) add(box, 'button', 'Cancel').onclick = () => plateField(box, vin);
 }
 
+const noteFields = [['complaint','Complaint (required)'],['codes','Trouble codes'],['readings','Tests and readings'],['cause','Cause'],['fix','Fix']];
+
+function showNotes(vin){
+  const sec = add($('work'), 'section', '');
+  add(sec, 'h2', 'Diagnostic notes');
+  const inputs = noteFields.map(([key, label]) => [key, field(sec, label, 'textarea')]);
+  for (const [, el] of inputs) el.style.minHeight = '60px';
+  const save = add(sec, 'button', 'Save note');
+  const msg = add(sec, 'p', '');
+  msg.setAttribute('role', 'alert');
+  const list = add(sec, 'div', '');
+  function draw(){
+    list.textContent = '';
+    const notes = load()?.[vin]?.notes || [];
+    for (const n of [...notes].sort((a,b) => b.id - a.id)) {
+      const item = add(list, 'article', '');
+      add(item, 'h3', new Date(n.id).toLocaleDateString());
+      for (const [key, label] of noteFields) if (n[key]) add(item, 'p', label.replace(' (required)','') + ': ' + n[key]);
+      add(item, 'button', 'Delete note').onclick = () => {
+        if (!confirm('Delete this note?')) return;
+        if (!store(vin, car => car.notes = car.notes.filter(x => x.id !== n.id))) msg.textContent = 'Could not delete.';
+        draw();
+      };
+    }
+  }
+  save.onclick = () => {
+    const note = {id:Date.now()};
+    for (const [key, el] of inputs) note[key] = el.value.trim();
+    if (!note.complaint) return msg.textContent = 'Enter the complaint.';
+    if (!store(vin, car => (car.notes = car.notes || []).push(note))) return msg.textContent = 'Could not save on this phone.';
+    for (const [, el] of inputs) el.value = '';
+    msg.textContent = 'Note saved.';
+    draw(); showHistory();
+  };
+  draw();
+}
+
+function backup(){
+  const cars = load();
+  if (!cars) return $('backupNote').textContent = 'Saved records could not be read.';
+  const recalls = {};
+  for (const key of Object.keys(localStorage)) if (key.startsWith('open:')) recalls[key] = localStorage.getItem(key);
+  const file = new File([JSON.stringify({app:'vinscan', cars, recalls})],
+    'vinscan-backup-' + new Date().toISOString().slice(0,10) + '.txt', {type:'text/plain'});
+  if (navigator.canShare && navigator.canShare({files:[file]})) {
+    navigator.share({files:[file]}).catch(e => { if (e.name !== 'AbortError') $('backupNote').textContent = 'Could not share the backup.'; });
+  } else {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(file);
+    a.download = file.name;
+    a.click();
+  }
+}
+
+// Restoring adds to what is on the phone and never removes records.
+async function restore(file){
+  const msg = $('backupNote');
+  try {
+    const data = JSON.parse(await file.text());
+    if (data.app !== 'vinscan') throw new Error();
+    const all = load();
+    if (!all) throw new Error();
+    const merge = (mine = [], theirs = []) => [...mine, ...theirs.filter(t => !mine.some(m => m.id === t.id))];
+    for (const [vin, car] of Object.entries(data.cars)) {
+      const old = all[vin] || {};
+      all[vin] = {...car, ...old, name: old.name || car.name || '', plate: old.plate || car.plate,
+        last: Math.max(old.last || 0, car.last || 0),
+        reports: merge(old.reports, car.reports), notes: merge(old.notes, car.notes)};
+    }
+    localStorage.setItem('vinscan', JSON.stringify(all));
+    for (const [key, value] of Object.entries(data.recalls || {}))
+      if (key.startsWith('open:') && localStorage.getItem(key) === null) localStorage.setItem(key, value);
+    $('work').textContent = ''; $('out').textContent = ''; $('diag').textContent = '';
+    showHistory();
+    msg.textContent = 'Backup restored.';
+  } catch (e) {
+    msg.textContent = 'Could not restore. Choose a VIN Scan backup file.';
+  }
+}
+$('backup').onclick = backup;
+$('restore').onchange = e => { if (e.target.files[0]) restore(e.target.files[0]); e.target.value = ''; };
+
 function showWork(vin){
   const box = $('work'); box.textContent = '';
   const sec = add(box, 'section', '');
@@ -298,6 +388,17 @@ function showWork(vin){
       const item = add(list, 'article', '');
       add(item, 'h3', r.date + ' · ' + r.miles.toLocaleString() + ' miles');
       add(item, 'p', r.work);
+      add(item, 'button', 'Share report').onclick = async () => {
+        const car = load()?.[vin] || {};
+        const text = ['Repair report', 'Vehicle: ' + (car.name || 'Not identified'), 'VIN: ' + vin,
+          'Date: ' + r.date, 'Mileage: ' + r.miles.toLocaleString(), '', 'Work completed:', r.work].join('\n');
+        try {
+          if (navigator.share) await navigator.share({title:'Repair report', text});
+          else { await navigator.clipboard.writeText(text); note.textContent = 'Report copied.'; }
+        } catch (e) {
+          if (e.name !== 'AbortError') note.textContent = 'Could not share the report.';
+        }
+      };
       add(item, 'button', 'Delete report').onclick = () => {
         if (!confirm('Delete this report?')) return;
         if (!store(vin, car => car.reports = car.reports.filter(x => x.id !== r.id))) note.textContent = 'Could not delete.';
@@ -316,6 +417,7 @@ function showWork(vin){
     draw(); showHistory();
   };
   draw();
+  showNotes(vin);
 }
 
 function findPlate(text){
