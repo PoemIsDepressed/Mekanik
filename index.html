@@ -152,10 +152,13 @@ async function getRecalls(d){
   let first = [], error;
   try { first = await ask(d.Model); } catch (e) { error = e; }
   if (first.length) return first;
+  // NHTSA files Ford Super Duty recalls under "F-250 SD", "F-350 SD" and so on.
+  const superDuty = d.Make.toUpperCase() === 'FORD' && /^F-?(250|350|450|550)$/i.test(d.Model);
   const names = (await getJSON(api + 'products/vehicle/models?' +
-    new URLSearchParams({modelYear:d.ModelYear, make:d.Make, issueType:'r'}))).results || [];
-  const close = names.map(n => n.model).filter(m => m !== d.Model && clean(m).startsWith(clean(d.Model)));
-  if (!close.length) { if (error) throw error; return first; }
+    new URLSearchParams({modelYear:d.ModelYear, make:d.Make, issueType:'r'})).catch(() => ({}))).results || [];
+  const close = new Set(names.map(n => n.model).filter(m => m !== d.Model && clean(m).startsWith(clean(d.Model))));
+  if (superDuty) close.add(d.Model + ' SD');
+  if (!close.size) { if (error) throw error; return first; }
   const all = new Map();
   for (const m of close)
     for (const r of await ask(m).catch(() => []))
