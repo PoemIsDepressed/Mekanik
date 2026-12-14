@@ -378,23 +378,8 @@ function showDiagnose(d){
   };
 
   add(sec, 'h3', 'Wiring diagrams');
-  add(sec, 'p', 'ChiltonLibrary is free with many library cards. Paste your library’s link once.');
-  const link = field(sec, 'Library link', 'input', 'url');
-  link.style.textTransform = 'none';
-  try { link.value = localStorage.getItem('chilton') || ''; } catch (e) {}
-  const save = add(sec, 'button', 'Save link');
-  const open = add(sec, 'div', '');
-  const draw = url => {
-    open.textContent = '';
-    if (url.startsWith('https://')) showLink(open, 'Open wiring diagrams', url);
-  };
-  save.onclick = () => {
-    const url = link.value.trim();
-    if (!url.startsWith('https://')) return say('The library link must start with https://');
-    try { localStorage.setItem('chilton', url); } catch (e) { say('Could not save on this phone.'); }
-    draw(url);
-  };
-  draw(link.value);
+  add(sec, 'p', 'Free with your library card. Choose ChiltonLibrary or Auto Repair Source, then select your vehicle.');
+  showLink(sec, 'Open library auto repair databases', 'https://thelibrarydistrict.org/resources/auto-home-repair/');
 }
 
 let request = 0;
