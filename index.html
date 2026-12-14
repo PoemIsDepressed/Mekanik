@@ -24,6 +24,10 @@ section{background:var(--card);border-radius:8px;padding:4px 14px;margin-top:12p
 dl{display:grid;grid-template-columns:40% 1fr;gap:6px 10px}
 dt{color:var(--mute)}dd{margin:0;overflow-wrap:anywhere}
 a{color:inherit}
+textarea{font:inherit;width:100%;min-height:110px;margin-top:8px;border:2px solid var(--mute);border-radius:8px;background:var(--card);color:var(--ink);padding:8px 12px}
+label{display:block;margin-top:10px}
+article p{white-space:pre-wrap}
+#hist button{text-align:left;padding:8px 12px}
 </style>
 </head>
 <body>
@@ -33,7 +37,9 @@ a{color:inherit}
 <input id="vin" maxlength="17" placeholder="17-character VIN" autocapitalize="characters" autocorrect="off" spellcheck="false" aria-label="VIN">
 <button id="go">Look up</button>
 <p id="status" role="status">Aim at the VIN barcode or the printed VIN.</p>
+<div id="work"></div>
 <div id="out"></div>
+<div id="hist"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
@@ -205,6 +211,83 @@ function showRecalls(rec, list, vin){
   draw();
 }
 
+// Saved vehicles and reports live in this phone's browser storage.
+function load(){
+  try { return JSON.parse(localStorage.getItem('vinscan') || '{}'); } catch (e) { return null; }
+}
+function store(vin, change){
+  const all = load();
+  if (!all) return false;
+  const car = all[vin] || {name:'', reports:[]};
+  change(car);
+  car.last = Date.now();
+  all[vin] = car;
+  try { localStorage.setItem('vinscan', JSON.stringify(all)); return true; } catch (e) { return false; }
+}
+
+function showHistory(){
+  const box = $('hist'); box.textContent = '';
+  const all = load();
+  const sec = add(box, 'section', '');
+  add(sec, 'h2', 'Vehicle history');
+  if (!all) return add(sec, 'p', 'Saved history could not be read.');
+  const cars = Object.entries(all).sort((a,b) => b[1].last - a[1].last);
+  if (!cars.length) add(sec, 'p', 'Vehicles you look up will appear here.');
+  for (const [vin, car] of cars) {
+    const b = add(sec, 'button', (car.name || 'Vehicle') + ' · ' + vin + ' · reports: ' + car.reports.length);
+    b.onclick = () => { stop(); $('vin').value = vin; lookup(); scrollTo(0,0); };
+  }
+}
+
+function field(parent, label, tag, type){
+  const l = add(parent, 'label', label);
+  const el = add(l, tag, '');
+  if (type) el.type = type;
+  return el;
+}
+
+function showWork(vin){
+  const box = $('work'); box.textContent = '';
+  const sec = add(box, 'section', '');
+  add(sec, 'h2', 'Repair reports');
+  add(sec, 'p', 'VIN ' + vin);
+  const date = field(sec, 'Date', 'input', 'date');
+  const now = new Date();
+  date.value = new Date(now - now.getTimezoneOffset()*60000).toISOString().slice(0,10);
+  const miles = field(sec, 'Mileage (required)', 'input', 'text');
+  miles.inputMode = 'numeric';
+  const work = field(sec, 'Work completed', 'textarea');
+  const save = add(sec, 'button', 'Save report');
+  const note = add(sec, 'p', '');
+  note.setAttribute('role', 'alert');
+  const list = add(sec, 'div', '');
+  function draw(){
+    list.textContent = '';
+    const reports = load()?.[vin]?.reports || [];
+    for (const r of [...reports].sort((a,b) => b.date.localeCompare(a.date) || b.id - a.id)) {
+      const item = add(list, 'article', '');
+      add(item, 'h3', r.date + ' · ' + r.miles.toLocaleString() + ' miles');
+      add(item, 'p', r.work);
+      add(item, 'button', 'Delete report').onclick = () => {
+        if (!confirm('Delete this report?')) return;
+        if (!store(vin, car => car.reports = car.reports.filter(x => x.id !== r.id))) note.textContent = 'Could not delete.';
+        draw(); showHistory();
+      };
+    }
+  }
+  save.onclick = () => {
+    const m = miles.value.replace(/[,\s]/g,'');
+    if (!/^\d{1,7}$/.test(m)) { note.textContent = 'Enter the mileage as a number.'; return miles.focus(); }
+    if (!work.value.trim()) { note.textContent = 'Enter the work you completed.'; return work.focus(); }
+    if (!date.value) { note.textContent = 'Enter the date.'; return date.focus(); }
+    const report = {id:Date.now(), date:date.value, miles:Number(m), work:work.value.trim()};
+    if (!store(vin, car => car.reports.push(report))) return note.textContent = 'Could not save on this phone.';
+    miles.value = ''; work.value = ''; note.textContent = 'Report saved.';
+    draw(); showHistory();
+  };
+  draw();
+}
+
 let request = 0;
 async function lookup(){
   const vin = $('vin').value.trim().toUpperCase();
@@ -212,6 +295,7 @@ async function lookup(){
   const mine = ++request;
   const out = $('out'); out.textContent = '';
   say('Looking up ' + vin + '…');
+  showWork(vin);
   let d;
   try {
     d = (await getJSON('https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/' + vin + '?format=json')).Results[0];
@@ -220,6 +304,11 @@ async function lookup(){
   }
   if (mine !== request) return;
   say(checkDigitOk(vin) ? 'Compare this VIN with the one on the vehicle.' : 'Check digit does not match. Compare this VIN with the vehicle.');
+
+  if (d.Make) {
+    store(vin, car => car.name = [d.ModelYear, d.Make, d.Model].filter(Boolean).join(' '));
+    showHistory();
+  }
 
   const specs = add(out, 'section', '');
   add(specs, 'h2', [d.ModelYear, d.Make, d.Model, d.Trim].filter(Boolean).join(' ') || 'Vehicle not identified');
@@ -248,6 +337,7 @@ async function lookup(){
 
 $('scan').onclick = () => $('cam').style.display === 'block' ? stop() : start();
 $('go').onclick = () => { stop(); lookup(); };
+showHistory();
 document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
 </script>
 </body>
