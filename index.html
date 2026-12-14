@@ -35,6 +35,7 @@ article p{white-space:pre-wrap}
 <body>
 <h1>VIN Scan</h1>
 <button id="scan">Scan with camera</button>
+<label>Or take a photo of the VIN<input id="photo" type="file" accept="image/*" capture="environment"></label>
 <div id="cam"><video id="video" playsinline muted autoplay></video><div id="box"></div></div>
 <input id="vin" maxlength="17" placeholder="VIN or saved plate" autocapitalize="characters" autocorrect="off" spellcheck="false" aria-label="VIN or license plate">
 <button id="go">Look up</button>
@@ -52,12 +53,12 @@ article p{white-space:pre-wrap}
 </section>
 
 <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.1.0/dist/iife/reader/index.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const say = t => $('status').textContent = t;
-let reader, worker, timer, session = 0, last = '';
+let stream, ocr, timer, session = 0, last = '';
 
 function checkDigitOk(v){
   const map = {A:1,B:2,C:3,D:4,E:5,F:6,G:7,H:8,J:1,K:2,L:3,M:4,N:5,P:7,R:9,S:2,T:3,U:4,V:5,W:6,X:7,Y:8,Z:9};
@@ -72,7 +73,9 @@ const valid = v => /^[A-HJ-NPR-Z0-9]{17}$/.test(v);
 function stop(){
   session++;
   clearTimeout(timer);
-  if (reader) reader.reset();
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  $('video').srcObject = null;
   $('cam').style.display = 'none';
   $('scan').textContent = 'Scan with camera';
 }
@@ -83,69 +86,120 @@ function found(v){
   lookup();
 }
 
-async function start(){
-  if (!navigator.mediaDevices) return say('The camera only works when this page is opened from an https web address.');
-  if (!window.ZXing) return say('The scanner did not load. Check your connection and reload.');
-  const mine = ++session; last = '';
-  $('cam').style.display = 'block';
-  $('scan').textContent = 'Stop camera';
-  say('Fit the VIN inside the yellow box. Hold steady.');
-  const hints = new Map();
-  const F = ZXing.BarcodeFormat;
-  hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [F.CODE_39,F.CODE_128,F.DATA_MATRIX,F.QR_CODE,F.PDF_417]);
-  hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
-  reader = new ZXing.BrowserMultiFormatReader(hints, 200);
-  try {
-    await reader.decodeFromConstraints(
-      {video:{facingMode:'environment', width:{ideal:1920}, height:{ideal:1080}}},
-      $('video'),
-      result => {
-        if (!result || mine !== session) return;
-        let v = result.getText().toUpperCase().replace(/[^A-Z0-9]/g,'');
-        if (v.length === 18 && v[0] === 'I') v = v.slice(1);
-        if (valid(v)) found(v);
-      });
-  } catch (e) {
-    stop();
-    return say('Camera blocked or unavailable. Allow camera access in Settings, then try again.');
+async function readBarcode(image){
+  if (!window.ZXingWASM) return null;
+  const results = await ZXingWASM.readBarcodes(image, {formats:['Code39','Code128','DataMatrix','QRCode','PDF417'], tryHarder:true});
+  for (const r of results) {
+    let v = r.text.toUpperCase().replace(/[^A-Z0-9]/g,'');
+    if (v.length === 18 && v[0] === 'I') v = v.slice(1);
+    if (valid(v)) return v;
   }
-  if (mine !== session) return;
-  try {
-    if (!worker) {
-      const w = await Tesseract.createWorker('eng');
-      await w.setParameters({tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', tessedit_pageseg_mode:'7'});
-      worker = w;
-    }
-    readText(mine);
-  } catch (e) {
-    say('Text reading did not load. Barcode scanning still works.');
-  }
+  return null;
 }
 
-async function readText(mine){
-  if (mine !== session) return;
-  const v = $('video');
-  if (v.videoWidth) {
-    const c = document.createElement('canvas');
-    c.width = 1400;
-    c.height = Math.round(1400 * (v.videoHeight*.2) / (v.videoWidth*.9));
-    c.getContext('2d').drawImage(v, v.videoWidth*.05, v.videoHeight*.4, v.videoWidth*.9, v.videoHeight*.2, 0, 0, c.width, c.height);
-    try {
-      const {data} = await worker.recognize(c);
-      if (mine !== session) return;
-      const t = data.text.toUpperCase().replace(/[^A-Z0-9]/g,'').replace(/[OQ]/g,'0').replace(/I/g,'1');
-      for (let i=0; i+17 <= t.length; i++) {
-        const s = t.slice(i, i+17);
-        if (checkDigitOk(s)) {
-          if (s === last) return found(s);
-          last = s;
-          break;
-        }
-      }
-    } catch (e) {}
-  }
-  timer = setTimeout(() => readText(mine), 400);
+function getOcr(){
+  if (!ocr) ocr = (async () => {
+    const w = await Tesseract.createWorker('eng');
+    await w.setParameters({tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 '});
+    return w;
+  })().catch(e => { ocr = null; throw e; });
+  return ocr;
 }
+
+// Returns a VIN that passes the check digit, or else a 17-character guess for the user to correct.
+async function readPrinted(canvas, mode){
+  const w = await getOcr();
+  await w.setParameters({tessedit_pageseg_mode:mode});
+  const {data} = await w.recognize(canvas);
+  let guess = '';
+  for (const line of data.text.toUpperCase().split('\n')) {
+    const t = line.replace(/[^A-Z0-9]/g,'').replace(/[OQ]/g,'0').replace(/I/g,'1');
+    for (let i=0; i+17 <= t.length; i++) {
+      const v = t.slice(i, i+17);
+      if (checkDigitOk(v)) return {vin:v};
+    }
+    if (t.length === 17) guess = t;
+  }
+  return {guess};
+}
+
+function snapshot(source, x, y, w, h, width){
+  const c = document.createElement('canvas');
+  c.width = Math.round(width);
+  c.height = Math.round(width * h / w);
+  c.getContext('2d').drawImage(source, x, y, w, h, 0, 0, c.width, c.height);
+  return c;
+}
+
+async function start(){
+  if (!navigator.mediaDevices) return say('The camera only works when this page is opened from an https web address.');
+  stop();
+  const mine = session; last = '';
+  $('cam').style.display = 'block';
+  $('scan').textContent = 'Stop camera';
+  say('Starting camera…');
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment', width:{ideal:1920}, height:{ideal:1080}}});
+    if (mine !== session) return s.getTracks().forEach(t => t.stop());
+    stream = s;
+    $('video').srcObject = s;
+    await $('video').play();
+  } catch (e) {
+    stop();
+    return say('Camera blocked or unavailable (' + e.name + ').');
+  }
+  say('Fit the VIN inside the yellow box. Hold steady, 4 to 8 inches away.');
+  getOcr().catch(() => {});
+  scanFrame(mine);
+}
+
+async function scanFrame(mine){
+  if (mine !== session) return;
+  const v = $('video'), W = v.videoWidth, H = v.videoHeight;
+  if (W) {
+    try {
+      const full = snapshot(v, 0, 0, W, H, W);
+      const code = await readBarcode(full.getContext('2d').getImageData(0, 0, full.width, full.height));
+      if (mine !== session) return;
+      if (code) return found(code);
+    } catch (e) { say('Barcode reader error: ' + e.message); }
+    try {
+      const {vin} = await readPrinted(snapshot(v, W*.05, H*.4, W*.9, H*.2, 1400), '7');
+      if (mine !== session) return;
+      if (vin) {
+        if (vin === last) return found(vin);
+        last = vin;
+      }
+    } catch (e) { say('Text reader error. Check your connection.'); }
+  }
+  timer = setTimeout(() => scanFrame(mine), 200);
+}
+
+async function readPhoto(file){
+  stop();
+  say('Reading photo…');
+  try {
+    const img = new Image();
+    img.src = URL.createObjectURL(file);
+    await img.decode();
+    const W = img.naturalWidth, H = img.naturalHeight;
+    const c = snapshot(img, 0, 0, W, H, Math.min(W, 2400));
+    URL.revokeObjectURL(img.src);
+    let code = null;
+    try { code = await readBarcode(c.getContext('2d').getImageData(0, 0, c.width, c.height)); } catch (e) {}
+    if (code) return found(code);
+    const {vin, guess} = await readPrinted(c, '11');
+    if (vin) return found(vin);
+    if (guess) {
+      $('vin').value = guess;
+      return say('Check each character against the vehicle, fix any mistakes, then tap Look up.');
+    }
+    say('No VIN found. Fill the photo with the VIN, keep it level and avoid glare.');
+  } catch (e) {
+    say('Could not read the photo: ' + e.message);
+  }
+}
+$('photo').onchange = e => { if (e.target.files[0]) readPhoto(e.target.files[0]); e.target.value = ''; };
 
 function add(parent, tag, text){
   const el = document.createElement(tag);
