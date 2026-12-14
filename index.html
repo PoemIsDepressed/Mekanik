@@ -143,6 +143,27 @@ async function getJSON(url){
   return r.json();
 }
 
+// The recall service can name models differently from the VIN decoder.
+async function getRecalls(d){
+  const api = 'https://api.nhtsa.gov/';
+  const clean = s => s.toUpperCase().replace(/[^A-Z0-9]/g,'');
+  const ask = async model => (await getJSON(api + 'recalls/recallsByVehicle?' +
+    new URLSearchParams({make:d.Make, model, modelYear:d.ModelYear}))).results || [];
+  let first = [], error;
+  try { first = await ask(d.Model); } catch (e) { error = e; }
+  if (first.length) return first;
+  const names = (await getJSON(api + 'products/vehicle/models?' +
+    new URLSearchParams({modelYear:d.ModelYear, make:d.Make, issueType:'r'}))).results || [];
+  const close = names.map(n => n.model).filter(m => m !== d.Model && clean(m).startsWith(clean(d.Model)));
+  if (!close.length) { if (error) throw error; return first; }
+  const all = new Map();
+  for (const m of close)
+    for (const r of await ask(m).catch(() => []))
+      all.set(r.NHTSACampaignNumber, {...r, Component: r.Component + ' [' + m + ']'});
+  if (!all.size && error) throw error;
+  return [...all.values()];
+}
+
 let request = 0;
 async function lookup(){
   const vin = $('vin').value.trim().toUpperCase();
@@ -177,8 +198,7 @@ async function lookup(){
   link.target = '_blank';
   if (!d.Make || !d.Model || !d.ModelYear) return add(rec, 'p', 'Not enough vehicle data to search recalls.');
   try {
-    const q = new URLSearchParams({make:d.Make, model:d.Model, modelYear:d.ModelYear});
-    const list = (await getJSON('https://api.nhtsa.gov/recalls/recallsByVehicle?' + q)).results || [];
+    const list = await getRecalls(d);
     if (!list.length) add(rec, 'p', 'No recalls returned for this make, model and year.');
     for (const r of list) {
       const det = add(rec, 'article', '');
@@ -187,7 +207,7 @@ async function lookup(){
       add(det, 'p', 'Remedy: ' + r.Remedy);
     }
   } catch (e) {
-    add(rec, 'p', 'The recall list did not load. Use the link above.');
+    add(rec, 'p', 'The recall list did not load (' + e.message + ') for ' + [d.ModelYear, d.Make, d.Model].join(' ') + '. Use the link below.');
   }
 }
 
