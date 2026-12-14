@@ -37,6 +37,7 @@ article p{white-space:pre-wrap}
 <input id="vin" maxlength="17" placeholder="VIN or saved plate" autocapitalize="characters" autocorrect="off" spellcheck="false" aria-label="VIN or license plate">
 <button id="go">Look up</button>
 <p id="status" role="status">Aim at the VIN barcode or the printed VIN.</p>
+<div id="diag"></div>
 <div id="work"></div>
 <div id="out"></div>
 <div id="hist"></div>
@@ -323,9 +324,77 @@ function findPlate(text){
   if (!matches.length) return say('No saved plate matches. Enter the 17-character VIN.');
   const open = vin => { $('vin').value = vin; lookup(); };
   if (matches.length === 1) return open(matches[0][0]);
-  $('work').textContent = ''; $('out').textContent = '';
+  $('work').textContent = ''; $('out').textContent = ''; $('diag').textContent = '';
   say('More than one vehicle has that plate. Choose one.');
   for (const [vin, car] of matches) add($('out'), 'button', (car.name || 'Vehicle') + ' · ' + vin).onclick = () => open(vin);
+}
+
+async function getComplaints(d){
+  const models = [d.Model];
+  if (d.Make.toUpperCase() === 'FORD' && /^F-?(250|350|450|550)$/i.test(d.Model)) models.unshift(d.Model + ' SD');
+  let error;
+  for (const model of models) {
+    try {
+      const list = (await getJSON('https://api.nhtsa.gov/complaints/complaintsByVehicle?' +
+        new URLSearchParams({make:d.Make, model, modelYear:d.ModelYear}))).results || [];
+      if (list.length) return list;
+    } catch (e) { error = e; }
+  }
+  if (error) throw error;
+  return [];
+}
+
+function showLink(parent, text, url){
+  const a = add(add(parent, 'p', ''), 'a', text);
+  a.href = url; a.target = '_blank'; a.rel = 'noopener';
+}
+
+function showDiagnose(d){
+  const sec = add($('diag'), 'section', '');
+  add(sec, 'h2', 'Diagnose a problem');
+  const truck = [d.ModelYear, d.Make, d.Model, d.DisplacementL ? Number(d.DisplacementL).toFixed(1) + 'L' : ''].filter(Boolean).join(' ');
+  const input = field(sec, 'Symptom or trouble code', 'input', 'text');
+  const go = add(sec, 'button', 'Search');
+  const body = add(sec, 'div', '');
+  let complaints;
+  go.onclick = async () => {
+    const text = input.value.trim();
+    body.textContent = '';
+    if (!text) return add(body, 'p', 'Enter a symptom or code.');
+    const q = encodeURIComponent(truck + ' ' + text);
+    showLink(body, 'Search the web', 'https://www.google.com/search?q=' + q);
+    showLink(body, 'Search YouTube', 'https://www.youtube.com/results?search_query=' + q);
+    const status = add(body, 'p', 'Searching owner complaints…');
+    try { complaints = complaints || await getComplaints(d); }
+    catch (e) { return status.textContent = 'Owner complaints did not load (' + e.message + ').'; }
+    const words = text.toLowerCase().split(/\s+/);
+    const hits = complaints.filter(c => words.every(w => (c.components + ' ' + c.summary).toLowerCase().includes(w)));
+    status.textContent = hits.length + ' owner complaints match' + (hits.length > 15 ? ', showing 15.' : '.') + ' These are not confirmed diagnoses.';
+    for (const c of hits.slice(0,15)) {
+      const item = add(body, 'article', '');
+      add(item, 'h3', c.components);
+      add(item, 'p', c.summary);
+    }
+  };
+
+  add(sec, 'h3', 'Wiring diagrams');
+  add(sec, 'p', 'ChiltonLibrary is free with many library cards. Paste your library’s link once.');
+  const link = field(sec, 'Library link', 'input', 'url');
+  link.style.textTransform = 'none';
+  try { link.value = localStorage.getItem('chilton') || ''; } catch (e) {}
+  const save = add(sec, 'button', 'Save link');
+  const open = add(sec, 'div', '');
+  const draw = url => {
+    open.textContent = '';
+    if (url.startsWith('https://')) showLink(open, 'Open wiring diagrams', url);
+  };
+  save.onclick = () => {
+    const url = link.value.trim();
+    if (!url.startsWith('https://')) return say('The library link must start with https://');
+    try { localStorage.setItem('chilton', url); } catch (e) { say('Could not save on this phone.'); }
+    draw(url);
+  };
+  draw(link.value);
 }
 
 let request = 0;
@@ -334,6 +403,7 @@ async function lookup(){
   if (!valid(vin)) return findPlate(vin);
   const mine = ++request;
   const out = $('out'); out.textContent = '';
+  $('diag').textContent = '';
   say('Looking up ' + vin + '…');
   showWork(vin);
   let d;
@@ -349,6 +419,8 @@ async function lookup(){
     store(vin, car => car.name = [d.ModelYear, d.Make, d.Model].filter(Boolean).join(' '));
     showHistory();
   }
+
+  if (d.Make && d.Model && d.ModelYear) showDiagnose(d);
 
   const specs = add(out, 'section', '');
   add(specs, 'h2', [d.ModelYear, d.Make, d.Model, d.Trim].filter(Boolean).join(' ') || 'Vehicle not identified');
