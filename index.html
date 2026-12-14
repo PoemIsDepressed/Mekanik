@@ -223,17 +223,32 @@ function showRecalls(rec, list, vin){
 }
 
 // Saved vehicles and reports live in this phone's browser storage.
+// Converts separate reports and notes from earlier versions into jobs.
+function upgrade(cars){
+  for (const car of Object.values(cars)) {
+    const day = id => new Date(id - new Date(id).getTimezoneOffset()*60000).toISOString().slice(0,10);
+    car.jobs = [...(car.jobs || []), ...(car.reports || []),
+      ...(car.notes || []).map(({fix, ...n}) => ({...n, date:day(n.id), miles:null, work:'',
+        cause:[n.cause, fix ? 'Fix noted: ' + fix : ''].filter(Boolean).join('\n')}))];
+    delete car.reports; delete car.notes;
+  }
+  return cars;
+}
 function load(){
-  try { return JSON.parse(localStorage.getItem('vinscan') || '{}'); } catch (e) { return null; }
+  try { return upgrade(JSON.parse(localStorage.getItem('vinscan') || '{}')); } catch (e) { return null; }
 }
 function store(vin, change){
   const all = load();
   if (!all) return false;
-  const car = all[vin] || {name:'', reports:[]};
+  const car = all[vin] || {name:'', jobs:[]};
   change(car);
   car.last = Date.now();
   all[vin] = car;
-  try { localStorage.setItem('vinscan', JSON.stringify(all)); return true; } catch (e) { return false; }
+  try {
+    // Keep one untouched copy of the old format before the first converted save.
+    const raw = localStorage.getItem('vinscan');
+    if (raw && !localStorage.getItem('vinscan-old')) localStorage.setItem('vinscan-old', raw);
+    localStorage.setItem('vinscan', JSON.stringify(all)); return true; } catch (e) { return false; }
 }
 
 function showHistory(){
@@ -246,7 +261,7 @@ function showHistory(){
   const cars = Object.entries(all).sort((a,b) => isOpen(b[1]) - isOpen(a[1]) || b[1].last - a[1].last);
   if (!cars.length) add(sec, 'p', 'Vehicles you look up will appear here.');
   for (const [vin, car] of cars) {
-    const b = add(sec, 'button', (car.status && car.status !== 'No open job' ? car.status + ': ' : '') + (car.name || 'Vehicle') + (car.plate ? ' · plate ' + car.plate : '') + ' · ' + vin + ' · reports: ' + car.reports.length);
+    const b = add(sec, 'button', (car.status && car.status !== 'No open job' ? car.status + ': ' : '') + (car.name || 'Vehicle') + (car.plate ? ' · plate ' + car.plate : '') + ' · ' + vin + ' · jobs: ' + car.jobs.length);
     b.onclick = () => { stop(); $('vin').value = vin; lookup(); scrollTo(0,0); };
   }
 }
@@ -286,55 +301,6 @@ function plateField(box, vin, changing){
   if (plate) add(box, 'button', 'Cancel').onclick = () => plateField(box, vin);
 }
 
-const noteFields = [['complaint','Complaint (required)'],['codes','Trouble codes'],['readings','Tests and readings'],['cause','Cause'],['fix','Fix']];
-
-function showNotes(vin){
-  const sec = add($('work'), 'section', '');
-  add(sec, 'h2', 'Diagnostic notes');
-  const inputs = noteFields.map(([key, label]) => [key, field(sec, label, 'textarea')]);
-  for (const [, el] of inputs) el.style.minHeight = '60px';
-  const save = add(sec, 'button', 'Save note');
-  const msg = add(sec, 'p', '');
-  msg.setAttribute('role', 'alert');
-  const cancel = add(sec, 'button', 'Cancel editing');
-  cancel.hidden = true;
-  let editing = null;
-  const reset = () => { editing = null; for (const [, el] of inputs) el.value = ''; save.textContent = 'Save note'; cancel.hidden = true; };
-  cancel.onclick = () => { reset(); msg.textContent = ''; };
-  const list = add(sec, 'div', '');
-  function draw(){
-    list.textContent = '';
-    const notes = load()?.[vin]?.notes || [];
-    for (const n of [...notes].sort((a,b) => b.id - a.id)) {
-      const item = add(list, 'article', '');
-      add(item, 'h3', new Date(n.id).toLocaleDateString());
-      for (const [key, label] of noteFields) if (n[key]) add(item, 'p', label.replace(' (required)','') + ': ' + n[key]);
-      add(item, 'button', 'Edit note').onclick = () => {
-        editing = n.id;
-        for (const [key, el] of inputs) el.value = n[key] || '';
-        save.textContent = 'Save changes'; cancel.hidden = false; msg.textContent = 'Editing note.';
-        inputs[0][1].scrollIntoView();
-      };
-      add(item, 'button', 'Delete note').onclick = () => {
-        if (!confirm('Delete this note?')) return;
-        if (!store(vin, car => car.notes = car.notes.filter(x => x.id !== n.id))) msg.textContent = 'Could not delete.';
-        if (editing === n.id) reset();
-        draw();
-      };
-    }
-  }
-  save.onclick = () => {
-    const note = {id:editing || Date.now()};
-    for (const [key, el] of inputs) note[key] = el.value.trim();
-    if (!note.complaint) return msg.textContent = 'Enter the complaint.';
-    if (!store(vin, car => editing ? car.notes = car.notes.map(x => x.id === editing ? note : x) : (car.notes = car.notes || []).push(note))) return msg.textContent = 'Could not save on this phone.';
-    reset();
-    msg.textContent = 'Note saved.';
-    draw(); showHistory();
-  };
-  draw();
-}
-
 function backup(){
   const cars = load();
   if (!cars) return $('backupNote').textContent = 'Saved records could not be read.';
@@ -361,11 +327,11 @@ async function restore(file){
     const all = load();
     if (!all) throw new Error();
     const merge = (mine = [], theirs = []) => [...mine, ...theirs.filter(t => !mine.some(m => m.id === t.id))];
-    for (const [vin, car] of Object.entries(data.cars)) {
+    for (const [vin, car] of Object.entries(upgrade(data.cars))) {
       const old = all[vin] || {};
       all[vin] = {...car, ...old, name: old.name || car.name || '', plate: old.plate || car.plate,
         last: Math.max(old.last || 0, car.last || 0),
-        reports: merge(old.reports, car.reports), notes: merge(old.notes, car.notes)};
+        jobs: merge(old.jobs, car.jobs)};
     }
     localStorage.setItem('vinscan', JSON.stringify(all));
     for (const [key, value] of Object.entries(data.recalls || {}))
@@ -383,7 +349,7 @@ $('restore').onchange = e => { if (e.target.files[0]) restore(e.target.files[0])
 function showWork(vin){
   const box = $('work'); box.textContent = '';
   const sec = add(box, 'section', '');
-  add(sec, 'h2', 'Repair reports');
+  add(sec, 'h2', 'Jobs');
   add(sec, 'p', 'VIN ' + vin);
   plateField(add(sec, 'div', ''), vin);
   const status = field(sec, 'Job status', 'select');
@@ -393,11 +359,16 @@ function showWork(vin){
     if (!store(vin, car => car.status = status.value)) note.textContent = 'Could not save on this phone.';
     showHistory();
   };
+  const today = () => { const n = new Date(); return new Date(n - n.getTimezoneOffset()*60000).toISOString().slice(0,10); };
   const date = field(sec, 'Date', 'input', 'date');
-  const now = new Date();
-  date.value = new Date(now - now.getTimezoneOffset()*60000).toISOString().slice(0,10);
-  const miles = field(sec, 'Mileage (required)', 'input', 'text');
+  date.value = today();
+  const miles = field(sec, 'Mileage (required with completed work)', 'input', 'text');
   miles.inputMode = 'numeric';
+  const extra = [['complaint','Complaint'],['codes','Trouble codes'],['readings','Tests and readings'],['cause','Cause']]
+    .map(([key, label]) => [key, label, field(sec, label, 'textarea')]);
+  for (const [,, el] of extra) el.style.minHeight = '60px';
+  const work = field(sec, 'Work completed', 'textarea');
+
   const check = add(sec, 'details', '');
   add(check, 'summary', 'Inspection checklist');
   const items = ['Brakes','Tires','Fluids','Lights','Leaks'].map(name => {
@@ -405,43 +376,50 @@ function showWork(vin){
     for (const v of ['Not checked', 'OK', 'Needs attention']) add(sel, 'option', v);
     return [name, sel];
   });
-  const details = field(check, 'Inspection comments', 'textarea');
-  const addCheck = add(check, 'button', 'Add inspection to report');
-  const work = field(sec, 'Work completed', 'textarea');
-  addCheck.onclick = () => {
+  const comments = field(check, 'Inspection comments', 'textarea');
+  add(check, 'button', 'Add inspection to work completed').onclick = () => {
     const lines = items.filter(([, sel]) => sel.value !== 'Not checked').map(([name, sel]) => name + ': ' + sel.value);
-    if (details.value.trim()) lines.push('Comments: ' + details.value.trim());
+    if (comments.value.trim()) lines.push('Comments: ' + comments.value.trim());
     if (!lines.length) return note.textContent = 'Mark at least one inspection item.';
     work.value = [work.value.trim(), 'Inspection', ...lines].filter(Boolean).join('\n');
     for (const [, sel] of items) sel.value = 'Not checked';
-    details.value = ''; check.open = false;
-    note.textContent = 'Inspection added. Save the report to keep it.';
+    comments.value = ''; check.open = false;
+    note.textContent = 'Inspection added. Save the job to keep it.';
   };
-  const save = add(sec, 'button', 'Save report');
-  const note = add(sec, 'p', '');
-  note.setAttribute('role', 'alert');
+
+  const save = add(sec, 'button', 'Save job');
   const cancel = add(sec, 'button', 'Cancel editing');
   cancel.hidden = true;
-  let editing = null;
-  const reset = () => { editing = null; miles.value = ''; work.value = ''; save.textContent = 'Save report'; cancel.hidden = true; };
-  cancel.onclick = () => { reset(); note.textContent = ''; };
+  const note = add(sec, 'p', '');
+  note.setAttribute('role', 'alert');
   const list = add(sec, 'div', '');
+  let editing = null;
+  const reset = () => {
+    editing = null; date.value = today(); miles.value = ''; work.value = '';
+    for (const [,, el] of extra) el.value = '';
+    save.textContent = 'Save job'; cancel.hidden = true;
+  };
+  cancel.onclick = () => { reset(); note.textContent = ''; };
+  const milesText = j => j.miles == null ? '' : j.miles.toLocaleString();
+
   function draw(){
     list.textContent = '';
-    const reports = load()?.[vin]?.reports || [];
-    for (const r of [...reports].sort((a,b) => b.date.localeCompare(a.date) || b.id - a.id)) {
+    const jobs = load()?.[vin]?.jobs || [];
+    for (const j of [...jobs].sort((a,b) => b.date.localeCompare(a.date) || b.id - a.id)) {
       const item = add(list, 'article', '');
-      add(item, 'h3', r.date + ' · ' + r.miles.toLocaleString() + ' miles');
-      add(item, 'p', r.work);
-      add(item, 'button', 'Edit report').onclick = () => {
-        editing = r.id; date.value = r.date; miles.value = r.miles; work.value = r.work;
-        save.textContent = 'Save changes'; cancel.hidden = false; note.textContent = 'Editing the report from ' + r.date + '.';
+      add(item, 'h3', j.date + (j.miles == null ? '' : ' · ' + milesText(j) + ' miles'));
+      for (const [key, label] of extra) if (j[key]) add(item, 'p', label + ': ' + j[key]);
+      if (j.work) add(item, 'p', 'Work completed: ' + j.work);
+      add(item, 'button', 'Edit job').onclick = () => {
+        editing = j.id; date.value = j.date; miles.value = j.miles ?? ''; work.value = j.work || '';
+        for (const [key,, el] of extra) el.value = j[key] || '';
+        save.textContent = 'Save changes'; cancel.hidden = false; note.textContent = 'Editing the job from ' + j.date + '.';
         date.scrollIntoView();
       };
-      add(item, 'button', 'Share report').onclick = async () => {
+      if (j.work) add(item, 'button', 'Share repair report').onclick = async () => {
         const car = load()?.[vin] || {};
         const text = ['Repair report', 'Vehicle: ' + (car.name || 'Not identified'), 'VIN: ' + vin,
-          'Date: ' + r.date, 'Mileage: ' + r.miles.toLocaleString(), '', 'Work completed:', r.work].join('\n');
+          'Date: ' + j.date, 'Mileage: ' + milesText(j), '', 'Work completed:', j.work].join('\n');
         try {
           if (navigator.share) await navigator.share({title:'Repair report', text});
           else { await navigator.clipboard.writeText(text); note.textContent = 'Report copied.'; }
@@ -449,27 +427,30 @@ function showWork(vin){
           if (e.name !== 'AbortError') note.textContent = 'Could not share the report.';
         }
       };
-      add(item, 'button', 'Delete report').onclick = () => {
-        if (!confirm('Delete this report?')) return;
-        if (!store(vin, car => car.reports = car.reports.filter(x => x.id !== r.id))) note.textContent = 'Could not delete.';
-        if (editing === r.id) reset();
+      add(item, 'button', 'Delete job').onclick = () => {
+        if (!confirm('Delete this job?')) return;
+        if (!store(vin, car => car.jobs = car.jobs.filter(x => x.id !== j.id))) note.textContent = 'Could not delete.';
+        if (editing === j.id) reset();
         draw(); showHistory();
       };
     }
   }
   save.onclick = () => {
+    const job = {id:editing || Date.now(), date:date.value, miles:null, work:work.value.trim()};
+    for (const [key,, el] of extra) job[key] = el.value.trim();
     const m = miles.value.replace(/[,\s]/g,'');
-    if (!/^\d{1,7}$/.test(m)) { note.textContent = 'Enter the mileage as a number.'; return miles.focus(); }
-    if (!work.value.trim()) { note.textContent = 'Enter the work you completed.'; return work.focus(); }
-    if (!date.value) { note.textContent = 'Enter the date.'; return date.focus(); }
-    const report = {id:editing || Date.now(), date:date.value, miles:Number(m), work:work.value.trim()};
-    if (!store(vin, car => editing ? car.reports = car.reports.map(x => x.id === editing ? report : x) : car.reports.push(report))) return note.textContent = 'Could not save on this phone.';
-    reset(); note.textContent = 'Report saved.';
-    if (window.confetti) confetti({particleCount:120, spread:80, origin:{y:.7}, disableForReducedMotion:true});
+    if (!job.work && !extra.some(([key]) => job[key])) return note.textContent = 'Enter a complaint, notes or completed work.';
+    if (job.work && !m) { note.textContent = 'Enter the mileage to save completed work.'; return miles.focus(); }
+    if (m && !/^\d{1,7}$/.test(m)) { note.textContent = 'Enter the mileage as a number.'; return miles.focus(); }
+    if (m) job.miles = Number(m);
+    if (!job.date) { note.textContent = 'Enter the date.'; return date.focus(); }
+    if (!store(vin, car => editing ? car.jobs = car.jobs.map(x => x.id === editing ? job : x) : car.jobs.push(job)))
+      return note.textContent = 'Could not save on this phone.';
+    reset(); note.textContent = 'Job saved.';
+    if (job.work && window.confetti) confetti({particleCount:120, spread:80, origin:{y:.7}, disableForReducedMotion:true});
     draw(); showHistory();
   };
   draw();
-  showNotes(vin);
 }
 
 function findPlate(text){
