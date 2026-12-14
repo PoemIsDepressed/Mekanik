@@ -34,7 +34,7 @@ article p{white-space:pre-wrap}
 <h1>VIN Scan</h1>
 <button id="scan">Scan with camera</button>
 <div id="cam"><video id="video" playsinline muted autoplay></video><div id="box"></div></div>
-<input id="vin" maxlength="17" placeholder="17-character VIN" autocapitalize="characters" autocorrect="off" spellcheck="false" aria-label="VIN">
+<input id="vin" maxlength="17" placeholder="VIN or saved plate" autocapitalize="characters" autocorrect="off" spellcheck="false" aria-label="VIN or license plate">
 <button id="go">Look up</button>
 <p id="status" role="status">Aim at the VIN barcode or the printed VIN.</p>
 <div id="work"></div>
@@ -234,7 +234,7 @@ function showHistory(){
   const cars = Object.entries(all).sort((a,b) => b[1].last - a[1].last);
   if (!cars.length) add(sec, 'p', 'Vehicles you look up will appear here.');
   for (const [vin, car] of cars) {
-    const b = add(sec, 'button', (car.name || 'Vehicle') + ' · ' + vin + ' · reports: ' + car.reports.length);
+    const b = add(sec, 'button', (car.name || 'Vehicle') + (car.plate ? ' · plate ' + car.plate : '') + ' · ' + vin + ' · reports: ' + car.reports.length);
     b.onclick = () => { stop(); $('vin').value = vin; lookup(); scrollTo(0,0); };
   }
 }
@@ -246,11 +246,40 @@ function field(parent, label, tag, type){
   return el;
 }
 
+const cleanPlate = t => t.toUpperCase().replace(/[^A-Z0-9]/g,'');
+
+// Optional. Once saved, a plate can only be replaced through "Change plate".
+function plateField(box, vin, changing){
+  box.textContent = '';
+  const plate = load()?.[vin]?.plate;
+  if (plate && !changing) {
+    add(box, 'p', 'License plate: ' + plate);
+    add(box, 'button', 'Change plate').onclick = () => {
+      if (confirm('Has the plate on this vehicle changed, or was ' + plate + ' entered wrong?')) plateField(box, vin, true);
+    };
+    return;
+  }
+  const input = field(box, plate ? 'New license plate' : 'License plate (optional)', 'input', 'text');
+  input.maxLength = 10;
+  const save = add(box, 'button', plate ? 'Save new plate' : 'Save plate');
+  const note = add(box, 'p', '');
+  note.setAttribute('role', 'alert');
+  save.onclick = () => {
+    const value = cleanPlate(input.value);
+    if (!value) return note.textContent = 'Enter a plate number.';
+    if (!store(vin, car => car.plate = value)) return note.textContent = 'Could not save on this phone.';
+    plateField(box, vin);
+    showHistory();
+  };
+  if (plate) add(box, 'button', 'Cancel').onclick = () => plateField(box, vin);
+}
+
 function showWork(vin){
   const box = $('work'); box.textContent = '';
   const sec = add(box, 'section', '');
   add(sec, 'h2', 'Repair reports');
   add(sec, 'p', 'VIN ' + vin);
+  plateField(add(sec, 'div', ''), vin);
   const date = field(sec, 'Date', 'input', 'date');
   const now = new Date();
   date.value = new Date(now - now.getTimezoneOffset()*60000).toISOString().slice(0,10);
@@ -288,10 +317,21 @@ function showWork(vin){
   draw();
 }
 
+function findPlate(text){
+  const plate = cleanPlate(text);
+  const matches = Object.entries(load() || {}).filter(([, car]) => plate && car.plate === plate);
+  if (!matches.length) return say('No saved plate matches. Enter the 17-character VIN.');
+  const open = vin => { $('vin').value = vin; lookup(); };
+  if (matches.length === 1) return open(matches[0][0]);
+  $('work').textContent = ''; $('out').textContent = '';
+  say('More than one vehicle has that plate. Choose one.');
+  for (const [vin, car] of matches) add($('out'), 'button', (car.name || 'Vehicle') + ' · ' + vin).onclick = () => open(vin);
+}
+
 let request = 0;
 async function lookup(){
   const vin = $('vin').value.trim().toUpperCase();
-  if (!valid(vin)) return say('A VIN is 17 characters and never uses I, O or Q.');
+  if (!valid(vin)) return findPlate(vin);
   const mine = ++request;
   const out = $('out'); out.textContent = '';
   say('Looking up ' + vin + '…');
